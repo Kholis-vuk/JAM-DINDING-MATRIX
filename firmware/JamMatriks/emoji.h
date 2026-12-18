@@ -1,0 +1,107 @@
+// Emoji LED 8x8 untuk teks berjalan. FILE INI DIBUAT OTOMATIS oleh tools/emoji_src.py
+// Di teks ditulis sebagai kode, misal ":love:" (aplikasi HP mengubah emoji otomatis).
+#pragma once
+#include <Arduino.h>
+
+struct Emoji { const char *name; const char *rows[8]; };
+
+const Emoji EMOJIS[] = {
+  {"love", {".XX.XX.", "XXXXXXX", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X...", "......."}},
+  {"hatipatah", {".XX.XX.", "XXX.XXX", "XXX.XXX", "XX.XXXX", ".XX.XX.", "..X.X..", "...X...", "......."}},
+  {"senyum", {"..XXXX..", ".X....X.", "X.X..X.X", "X......X", "X.X..X.X", "X..XX..X", ".X....X.", "..XXXX.."}},
+  {"tertawa", {"..XXXX..", ".X....X.", "XX.XX.XX", "X......X", "XXXXXXXX", "X.XXXX.X", ".X.XX.X.", "..XXXX.."}},
+  {"kedip", {"..XXXX..", ".X....X.", "X.X.XX.X", "X......X", "X.X..X.X", "X..XX..X", ".X....X.", "..XXXX.."}},
+  {"keren", {"..XXXX..", ".X....X.", "XXXXXXXX", "XXX..XXX", "X......X", "X.X..X.X", ".X.XX.X.", "..XXXX.."}},
+  {"cium", {"..XXXX..", ".X....X.", "X.X.XX.X", "X......X", "X..X...X", "X...X..X", ".X.X..X.", "..XXXX.."}},
+  {"sedih", {"..XXXX..", ".X....X.", "X.X..X.X", "X......X", "X..XX..X", "X.X..X.X", ".X....X.", "..XXXX.."}},
+  {"kaget", {"..XXXX..", ".X....X.", "X.X..X.X", "X......X", "X..XX..X", "X.X..X.X", ".X.XX.X.", "..XXXX.."}},
+  {"marah", {"..XXXX..", ".X....X.", "XXX..XXX", "X......X", "X..XX..X", "X.X..X.X", ".X....X.", "..XXXX.."}},
+  {"tengkorak", {".XXXXX.", "XXXXXXX", "X..X..X", "X..X..X", "XXXXXXX", ".XX.XX.", ".XXXXX.", ".X.X.X."}},
+  {"alien", {"..XXX..", ".XXXXX.", "XXXXXXX", "X..X..X", "XX.X.XX", ".XXXXX.", "..XXX..", "...X..."}},
+  {"jempol", {"...XX..", "...XX..", "..XX...", "XXXXXX.", "XXXXXXX", "XXXXXX.", "XXXXXXX", "XXXXXX."}},
+  {"bintang", {"...X...", "..XXX..", "XXXXXXX", ".XXXXX.", "..XXX..", ".XX.XX.", "XX...XX", "......."}},
+  {"bulan", {"..XXX", ".XX..", "XX...", "XX...", "XX...", ".XX..", "..XXX", "....."}},
+  {"matahari", {"X..X..X", ".X.X.X.", "..XXX..", "XXXXXXX", "..XXX..", ".X.X.X.", "X..X..X", "......."}},
+  {"awan", {"........", "...XX...", "..XXXX..", ".XXXXXX.", "XXXXXXXX", "XXXXXXXX", ".XXXXXX.", "........"}},
+  {"hujan", {"..XXX...", ".XXXXX..", "XXXXXXX.", "XXXXXXXX", "........", ".X..X..X", "X..X..X.", "........"}},
+  {"petir", {"...XXX", "..XXX.", ".XXX..", "XXXXXX", "..XXX.", ".XXX..", ".XX...", ".X...."}},
+  {"salju", {"...X...", "X.XXX.X", ".X.X.X.", "XXXXXXX", ".X.X.X.", "X.XXX.X", "...X...", "......."}},
+  {"payung", {"...X...", ".XXXXX.", "XXXXXXX", "X..X..X", "...X...", "...X...", ".X.X...", "..X...."}},
+  {"api", {"...X...", "..XX...", "..XX.X.", ".XXX.X.", ".XXXXXX", "XXX.XXX", "XX...XX", ".XXXXX."}},
+  {"bunga", {"..XXX..", "XX.X.XX", "XXX.XXX", ".XXXXX.", "..XXX..", "...X...", ".XXX...", "...X..."}},
+  {"pohon", {"..XXX..", ".XXXXX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "...X...", "...X...", ".XXXXX."}},
+  {"kucing", {"X.....X", "XX...XX", "XXXXXXX", "X.XXX.X", "XXXXXXX", "XXX.XXX", ".XXXXX.", "..XXX.."}},
+  {"ikan", {"........", "..XXXX.X", ".X.XXXXX", "XXXXXXX.", "XXXXXXX.", ".XXXXXXX", "..XXXX.X", "........"}},
+  {"burung", {"........", ".XXX....", "X.XXX...", ".XXXXX.X", "..XXXXXX", "..XXXXX.", "...X.X..", "........"}},
+  {"apel", {"...X...", "..X....", ".XX.XX.", "XXXXXXX", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..X.X.."}},
+  {"kopi", {".X..X...", "X..X....", ".X..X...", "XXXXXXX.", "XXXXXX.X", "XXXXXX.X", ".XXXXXX.", "..XXXX.."}},
+  {"ultah", {".X.X.X.", ".X.X.X.", "XXXXXXX", "X.X.X.X", "XXXXXXX", "X.....X", "XXXXXXX", "......."}},
+  {"kado", {".XX..XX.", "...XX...", "XXXXXXXX", "X..XX..X", "XXXXXXXX", "X..XX..X", "X..XX..X", "XXXXXXXX"}},
+  {"balon", {".XXXX.", "XXXXXX", "XXXXXX", "XXXXXX", ".XXXX.", "..XX..", "...X..", "..X..."}},
+  {"trofi", {".XXXXXX.", "XXXXXXXX", "X.XXXX.X", ".XXXXXX.", "..XXXX..", "...XX...", "..XXXX..", ".XXXXXX."}},
+  {"bola", {"..XXXX..", ".X.XX.X.", "X..XX..X", "XXX..XXX", "XXX..XXX", "X..XX..X", ".X.XX.X.", "..XXXX.."}},
+  {"musik", {"..XXXXX", "..X...X", "..X...X", "..X...X", ".XX..XX", "XXX.XXX", ".X...X.", "......."}},
+  {"masjid", {"...X...", "...X...", "..XXX..", ".XXXXX.", "XXXXXXX", "X.XXX.X", "X.X.X.X", "XXXXXXX"}},
+  {"bendera", {"X.......", "XXXXXXXX", "XXXXXXXX", "XXXXXXXX", "X......X", "X......X", "XXXXXXXX", "X......."}},
+  {"rumah", {"...XX...", "..XXXX..", ".XXXXXX.", "XXXXXXXX", ".X....X.", ".X.XX.X.", ".X.XX.X.", ".XXXXXX."}},
+  {"mobil", {"........", "..XXXX..", ".X.X..X.", "XXXXXXXX", "XXXXXXXX", "XXXXXXXX", ".XX..XX.", "........"}},
+  {"pesawat", {"...X....", "...XX...", "X..XX...", "XXXXXXXX", "XXXXXXX.", "X..XX...", "...XX...", "...X...."}},
+  {"alarm", {"XX...XX", "X.XXX.X", ".X.X.X.", "X..X..X", "X..XX.X", "X.....X", ".X...X.", "..XXX.."}},
+  {"lonceng", {"...X...", "..XXX..", ".XXXXX.", ".XXXXX.", ".XXXXX.", "XXXXXXX", ".......", "...X..."}},
+  {"telepon", {"XX.....", "XXX....", ".XX....", ".XX....", "..XX...", "...XX.X", "....XXX", ".....XX"}},
+  {"surat", {"........", "XXXXXXXX", "XX....XX", "X.X..X.X", "X..XX..X", "X......X", "XXXXXXXX", "........"}},
+  {"lampu", {".XXXX.", "XXXXXX", "XXXXXX", "XXXXXX", ".XXXX.", "..XX..", ".XXXX.", "..XX.."}},
+  {"uang", {"..X..", ".XXXX", "X.X..", ".XXX.", "..X.X", "XXXX.", "..X..", "....."}},
+  {"baterai", {"........", "XXXXXXX.", "X.....X.", "X.XXX.XX", "X.XXX.XX", "X.....X.", "XXXXXXX.", "........"}},
+  {"sinyal", {"......X", "....X.X", "....X.X", "..X.X.X", "..X.X.X", "X.X.X.X", "X.X.X.X", "......."}},
+  {"centang", {"........", ".......X", "......XX", "X....XX.", "XX..XX..", ".XXXX...", "..XX....", "........"}},
+  {"silang", {"X.....X", "XX...XX", ".XX.XX.", "..XXX..", ".XX.XX.", "XX...XX", "X.....X", "......."}},
+  {"tanya", {".XXX.", "XX.XX", "...XX", "..XX.", "..X..", ".....", "..X..", "....."}},
+  {"seru", {"XX", "XX", "XX", "XX", "XX", "..", "XX", ".."}},
+  {"panah", {"....X...", "....XX..", "....XXX.", "XXXXXXXX", "....XXX.", "....XX..", "....X...", "........"}},
+  {"kiri", {"...X....", "..XX....", ".XXX....", "XXXXXXXX", ".XXX....", "..XX....", "...X....", "........"}},
+  {"atas", {"...X...", "..XXX..", ".XXXXX.", "XXXXXXX", "...X...", "...X...", "...X...", "...X..."}},
+  {"bawah", {"...X...", "...X...", "...X...", "...X...", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..."}},
+};
+const uint8_t N_EMOJI = sizeof(EMOJIS) / sizeof(EMOJIS[0]);
+#define EMOJI_BASE 0x80   // kode karakter pertama untuk emoji di font Parola
+
+// data karakter untuk MD_Parola: [lebar, kolom0, kolom1, ...] (bit0 = baris atas)
+uint8_t emojiData[N_EMOJI][9];
+
+void buildEmojiFont() {
+  for (uint8_t i = 0; i < N_EMOJI; i++) {
+    uint8_t w = strlen(EMOJIS[i].rows[0]);
+    if (w > 8) w = 8;
+    emojiData[i][0] = w;
+    for (uint8_t c = 0; c < w; c++) {
+      uint8_t col = 0;
+      for (uint8_t r = 0; r < 8; r++)
+        if (c < strlen(EMOJIS[i].rows[r]) && EMOJIS[i].rows[r][c] == 'X') col |= (1 << r);
+      emojiData[i][c + 1] = col;
+    }
+  }
+}
+
+// Ubah ":nama:" menjadi kode emoji. Teks lain disalin apa adanya.
+void expandEmoji(const char *src, char *dst, size_t n) {
+  size_t o = 0;
+  while (*src && o + 1 < n) {
+    if (*src == ':') {
+      const char *end = strchr(src + 1, ':');
+      if (end && end - src - 1 > 0 && end - src - 1 <= 10) {
+        size_t len = end - src - 1;
+        int found = -1;
+        for (uint8_t i = 0; i < N_EMOJI; i++)
+          if (strlen(EMOJIS[i].name) == len && strncmp(src + 1, EMOJIS[i].name, len) == 0) { found = i; break; }
+        if (found >= 0) {
+          dst[o++] = (char)(EMOJI_BASE + found);
+          src = end + 1;
+          continue;
+        }
+      }
+    }
+    dst[o++] = *src++;
+  }
+  dst[o] = 0;
+}

@@ -10,7 +10,8 @@
     - ArduinoJson     (Benoit Blanchon) versi 6 atau 7
   Board ESP32-C3 SuperMini : "ESP32C3 Dev Module", USB CDC On Boot: Enabled
   Board ESP32 DevKit       : "ESP32 Dev Module"
-  Keduanya -> Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)"
+  Keduanya -> Partition Scheme: "Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)"
+              (wajib, agar firmware bisa di-update lewat aplikasi HP)
 */
 #include <Arduino.h>
 #include <SPI.h>
@@ -24,9 +25,11 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <Update.h>
 #include "config.h"
 #include "fonts.h"
 #include "prayer.h"
+#include "emoji.h"
 
 // Kompatibel dengan ArduinoJson versi 6 maupun 7
 #if ARDUINOJSON_VERSION_MAJOR >= 7
@@ -42,6 +45,10 @@ MD_Parola P(HARDWARE_TYPE, PIN_DIN, PIN_CLK, PIN_CS, MAX_DEVICES);
 MD_MAX72XX *mx;
 RTC_DS1307 rtc;
 Preferences prefs;
+// ---- update firmware lewat Bluetooth (OTA)
+volatile bool otaActive = false, otaError = false;
+volatile uint32_t otaSize = 0, otaWritten = 0;
+uint32_t restartAt = 0;
 bool rtcOk = false;
 bool timeValid = false;                    // false = waktu belum pernah diset (tanpa RTC)
 uint32_t softEpoch = 0, softEpochMs = 0;   // jam internal ESP32 (dipakai bila RTC tidak ada)
@@ -555,7 +562,7 @@ void startSlot(Slot *s) {
       break;
     }
     case S_TEXT:
-      strlcpy(textBuf, s->text[0] ? s->text : " ", sizeof(textBuf));
+      expandEmoji(s->text[0] ? s->text : " ", textBuf, sizeof(textBuf));   // ":love:" -> gambar hati
       startParola(textBuf, s->eff, s->speed);
       break;
     case S_ANIM: animInit(s->anim); break;
@@ -580,8 +587,10 @@ void nextSlot() {
 }
 
 void showMessage(const char *msg) {
-  strlcpy(textBuf, msg, sizeof(textBuf));
-  sanitize(textBuf);
+  char tmp[sizeof(textBuf)];
+  strlcpy(tmp, msg, sizeof(tmp));
+  sanitize(tmp);
+  expandEmoji(tmp, textBuf, sizeof(textBuf));
   msgActive = true;
   mx->clear();
   startParola(textBuf, 0, 35);
@@ -630,8 +639,10 @@ uint32_t alertStart = 0, alertDur = 0;
 char alertText[96];
 
 void startAlert(const char *txt, uint16_t durSec, const uint16_t *seq, uint8_t len, bool repeat, bool force) {
-  strlcpy(alertText, txt, sizeof(alertText));
-  sanitize(alertText);
+  char tmp[sizeof(alertText)];
+  strlcpy(tmp, txt, sizeof(tmp));
+  sanitize(tmp);
+  expandEmoji(tmp, alertText, sizeof(alertText));
   alertActive = true; msgActive = false;
   alertStart = millis(); alertDur = durSec * 1000UL;
   P.setIntensity(cfg.bright); lastIntensity = -1;   // terang walau mode malam
@@ -664,7 +675,7 @@ void checkEvents() {
     Alarm &a = cfg.alarms[i];
     if (!a.en || a.h * 60 + a.m != nowMin) continue;
     if (a.days && !(a.days & (1 << n.dayOfTheWeek()))) continue;
-    snprintf(buf, sizeof(buf), "%02d:%02d  %s", a.h, a.m, a.label[0] ? a.label : "ALARM");
+    snprintf(buf, sizeof(buf), ":alarm: %02d:%02d  %s", a.h, a.m, a.label[0] ? a.label : "ALARM");
     startAlert(buf, a.dur, PAT(PAT_ALARM), true, false);
     if (a.days == 0) { a.en = false; saveCfg(); }   // alarm sekali saja
     return;
@@ -676,9 +687,9 @@ void checkEvents() {
   for (int i = 0; i < prayer::COUNT; i++) {
     if (!(cfg.pbz & (1 << i))) continue;
     if (ptimes[i] == nowMin) {
-      if (i == prayer::IMSAK)       strlcpy(buf, "Waktu Imsak", sizeof(buf));
-      else if (i == prayer::TERBIT) strlcpy(buf, "Matahari terbit", sizeof(buf));
-      else snprintf(buf, sizeof(buf), "Waktu sholat %s  %02d:%02d", prName(i, n), nowMin / 60, nowMin % 60);
+      if (i == prayer::IMSAK)       strlcpy(buf, ":bulan: Waktu Imsak", sizeof(buf));
+      else if (i == prayer::TERBIT) strlcpy(buf, ":matahari: Matahari terbit", sizeof(buf));
+      else snprintf(buf, sizeof(buf), ":masjid: Waktu sholat %s  %02d:%02d", prName(i, n), nowMin / 60, nowMin % 60);
       startAlert(buf, cfg.pdur, PAT(PAT_PRAYER), true, false);
       return;
     }
@@ -706,7 +717,20 @@ void buttonLoop() {
 #endif
 }
 
+uint32_t lastOtaDraw = 0;
+
 void runPlayer() {
+  if (otaActive || restartAt) {           // sedang update firmware: tampilkan persen
+    if (millis() - lastOtaDraw > 300) {
+      lastOtaDraw = millis();
+      int pct = otaSize ? (int)(100ULL * otaWritten / otaSize) : 0;
+      if (restartAt) strlcpy(textBuf, "OK!", sizeof(textBuf));
+      else snprintf(textBuf, sizeof(textBuf), "UPD%3d%%", pct);
+      P.setTextAlignment(PA_CENTER);
+      P.write(textBuf);              // tampil langsung (PA_PRINT)
+    }
+    return;
+  }
   if (alertActive) {
     if (P.displayAnimate()) P.displayReset();
     if (millis() - alertStart >= alertDur) stopAlert();
@@ -747,6 +771,8 @@ void runPlayer() {
 #define RX_UUID  "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
 #define TX_UUID  "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
 
+#define OTA_UUID "6E400004-B5A3-F393-E0A9-E50E24DCCA9E"   // data firmware dari aplikasi
+
 BLECharacteristic *txChar = nullptr;
 volatile bool bleConnected = false;
 QueueHandle_t lineQ;
@@ -761,6 +787,8 @@ class ServerCB : public BLEServerCallbacks {
   }
   void onDisconnect(BLEServer *s) override {
     bleConnected = false;
+    if (otaActive) { Update.abort(); otaActive = false; }   // koneksi putus saat update
+
     BLEDevice::startAdvertising();
   }
 };
@@ -776,6 +804,15 @@ class RxCB : public BLECharacteristicCallbacks {
       if (p && xQueueSend(lineQ, &p, 0) != pdTRUE) free(p);
     }
     if (rxAcc.length() > 8192) rxAcc = "";
+  }
+};
+
+class OtaCB : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *c) override {
+    if (!otaActive || otaError) return;
+    size_t n = c->getLength();
+    if (Update.write(c->getData(), n) != n) otaError = true;
+    otaWritten += n;
   }
 };
 
@@ -815,6 +852,8 @@ void handleLine(const char *line) {
              n.year(), n.month(), n.day(), n.hour(), n.minute(), n.second());
     r["now"] = timeValid ? buf : "belum diatur"; r["rtc"] = rtcOk; r["tv"] = timeValid;
     r["board"] = BOARD_NAME;
+    r["fw"] = FW_VERSION;
+    r["ota"] = true;
     if (cfg.prEn && timeValid) {
       updatePrayer(n);
       JsonArray pt = r.createNestedArray("pt");
@@ -840,6 +879,33 @@ void handleLine(const char *line) {
   } else if (cmd == "msg") {
     showMessage(d["s"] | "");
     sendOk("msg");
+  } else if (cmd == "ota_begin") {
+    uint32_t size = d["size"] | 0;
+    const char *md5 = d["md5"] | "";
+    stopAlert(); msgActive = false;
+    if (otaActive) Update.abort();
+    otaError = false; otaWritten = 0; otaSize = size;
+    if (size > 0 && Update.begin(size)) {
+      if (strlen(md5) == 32) Update.setMD5(md5);
+      otaActive = true;
+      sendOk("ota_begin");
+    } else {
+      JDOC(e); e["ok"] = false; e["err"] = Update.errorString(); sendJson(e);
+    }
+  } else if (cmd == "ota_end") {
+    bool ok = otaActive && !otaError && otaWritten == otaSize && Update.end();
+    otaActive = false;
+    if (ok) { sendOk("ota_end"); restartAt = millis() + 1500; }
+    else {
+      JDOC(e); e["ok"] = false;
+      e["err"] = otaError ? "tulis gagal" : (otaWritten != otaSize ? "data kurang" : Update.errorString());
+      sendJson(e); Update.abort();
+      curIdx = -1; nextSlot();
+    }
+  } else if (cmd == "ota_abort") {
+    if (otaActive) Update.abort();
+    otaActive = false; curIdx = -1; nextSlot();
+    sendOk("ota_abort");
   } else if (cmd == "stop") {
     stopAlert(); buzzStop();
     sendOk("stop");
@@ -867,6 +933,9 @@ void setupBle() {
   BLECharacteristic *rx = svc->createCharacteristic(
       RX_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   rx->setCallbacks(new RxCB());
+  BLECharacteristic *ota = svc->createCharacteristic(
+      OTA_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  ota->setCallbacks(new OtaCB());
   svc->start();
   BLEAdvertising *adv = BLEDevice::getAdvertising();
   adv->addServiceUUID(SVC_UUID);
@@ -888,6 +957,8 @@ void setup() {
 
   P.begin();
   mx = P.getGraphicObject();
+  buildEmojiFont();                          // emoji LED 8x8 (lihat emoji.h)
+  for (uint8_t i = 0; i < N_EMOJI; i++) P.addChar(EMOJI_BASE + i, emojiData[i]);
   P.setIntensity(4);
   P.displayClear();
 
@@ -929,8 +1000,9 @@ void loop() {
       lastNightClock = nightClock;
       if (!msgActive && !alertActive) nextSlot();
     }
-    checkEvents();
+    if (!otaActive) checkEvents();
   }
+  if (restartAt && millis() > restartAt) ESP.restart();   // firmware baru siap
   buzzLoop();
   buttonLoop();
   runPlayer();

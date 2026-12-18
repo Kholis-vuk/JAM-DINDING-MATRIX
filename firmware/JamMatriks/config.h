@@ -3,6 +3,11 @@
 // Papan dideteksi OTOMATIS dari board yang dipilih saat compile.
 #pragma once
 
+// Versi firmware (diisi otomatis oleh GitHub Actions dari nama tag, mis. v1.2)
+#ifndef FW_VERSION
+#define FW_VERSION "dev"
+#endif
+
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
   // ---------------- ESP32-C3 SuperMini ----------------
   #define BOARD_NAME "ESP32-C3 SuperMini"
