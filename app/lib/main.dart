@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -10,13 +11,102 @@ import 'models.dart';
 
 void main() => runApp(const JamApp());
 
+const kBlue = Color(0xFF1565C0);
+const kBlueLight = Color(0xFF1E88E5);
+const kBlueDark = Color(0xFF0D47A1);
+const kAuthor = 'Nurkholis';
+const kWa = '+62 851-7424-1454';
+
+const slotColors = [Colors.blue, Colors.teal, Colors.orange, Colors.purple, Colors.green, Colors.pink];
+const prayerIcons = [
+  Icons.nights_stay, Icons.wb_twilight, Icons.wb_sunny, Icons.light_mode,
+  Icons.wb_cloudy, Icons.wb_twilight, Icons.dark_mode
+];
+const prayerColors = [
+  Colors.indigo, Colors.deepPurple, Colors.amber, Colors.orange,
+  Colors.deepOrange, Colors.pink, Colors.blueGrey
+];
+
+ThemeData _theme(Brightness b) {
+  final scheme = ColorScheme.fromSeed(seedColor: kBlue, brightness: b);
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    cardTheme: CardTheme(
+      elevation: 1.5,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    ),
+    appBarTheme: const AppBarTheme(foregroundColor: Colors.white, centerTitle: false),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
+    ),
+    sliderTheme: const SliderThemeData(showValueIndicator: ShowValueIndicator.always),
+  );
+}
+
+/// Latar biru bergradasi untuk AppBar
+Widget gradientBar() => Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          colors: [kBlueLight, kBlueDark],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+    );
+
+/// Ikon bulat berwarna
+Widget colorIcon(IconData icon, Color color, {double size = 20}) => Container(
+      padding: EdgeInsets.all(size * 0.45),
+      decoration: BoxDecoration(color: color.withOpacity(0.16), shape: BoxShape.circle),
+      child: Icon(icon, color: color, size: size),
+    );
+
+/// Keterangan pembuat (ketuk untuk menyalin nomor WA)
+class CreditFooter extends StatelessWidget {
+  const CreditFooter({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () async {
+        await Clipboard.setData(const ClipboardData(text: '6285174241454'));
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Nomor WhatsApp disalin: $kWa')),
+          );
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+        child: Column(children: [
+          Text('Jam Matriks • by $kAuthor',
+              style: TextStyle(fontWeight: FontWeight.bold, color: muted)),
+          const SizedBox(height: 4),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.chat, size: 16, color: Color(0xFF25D366)),
+            const SizedBox(width: 6),
+            Text('WhatsApp $kWa', style: TextStyle(color: muted)),
+          ]),
+        ]),
+      ),
+    );
+  }
+}
+
 class JamApp extends StatelessWidget {
   const JamApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'Jam Matriks',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.red, brightness: Brightness.dark),
+        theme: _theme(Brightness.light),
+        darkTheme: _theme(Brightness.dark),
+        themeMode: ThemeMode.system,
         home: const ScanPage(),
       );
 }
@@ -30,6 +120,7 @@ class ScanPage extends StatefulWidget {
 
 class _ScanPageState extends State<ScanPage> {
   List<ScanResult> results = [];
+  List<BluetoothDevice> known = []; // sudah tersambung / dipasangkan di HP
   bool scanning = false;
   StreamSubscription? _resSub, _scanSub;
 
@@ -50,6 +141,26 @@ class _ScanPageState extends State<ScanPage> {
     await _scan();
   }
 
+  /// Jam yang sudah tersambung ke HP (mis. lewat menu Bluetooth) tidak selalu
+  /// muncul saat memindai, jadi ambil juga dari daftar sistem & perangkat terpasang.
+  Future<void> _loadKnown() async {
+    final found = <String, BluetoothDevice>{};
+    try {
+      for (final d in await FlutterBluePlus.systemDevices([kSvc])) {
+        if (d.platformName.contains(kDeviceName)) found[d.remoteId.str] = d;
+      }
+    } catch (_) {}
+    try {
+      for (final d in await FlutterBluePlus.bondedDevices) {
+        if (d.platformName.contains(kDeviceName)) found[d.remoteId.str] = d;
+      }
+    } catch (_) {}
+    for (final d in FlutterBluePlus.connectedDevices) {
+      if (d.platformName.contains(kDeviceName)) found[d.remoteId.str] = d;
+    }
+    if (mounted) setState(() => known = found.values.toList());
+  }
+
   Future<void> _scan() async {
     try {
       if (FlutterBluePlus.adapterStateNow != BluetoothAdapterState.on) {
@@ -57,7 +168,8 @@ class _ScanPageState extends State<ScanPage> {
           await FlutterBluePlus.turnOn();
         } catch (_) {}
       }
-      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 6));
+      await _loadKnown();
+      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
     } catch (e) {
       _snack('Gagal memindai: $e');
     }
@@ -70,6 +182,16 @@ class _ScanPageState extends State<ScanPage> {
   String _name(ScanResult r) =>
       r.device.platformName.isNotEmpty ? r.device.platformName : r.advertisementData.advName;
 
+  bool _isJam(ScanResult r) =>
+      _name(r).contains(kDeviceName) || r.advertisementData.serviceUuids.contains(kSvc);
+
+  Future<void> _open(BluetoothDevice d) async {
+    await FlutterBluePlus.stopScan();
+    if (!mounted) return;
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(device: d)));
+    _loadKnown();
+  }
+
   @override
   void dispose() {
     _resSub?.cancel();
@@ -80,46 +202,108 @@ class _ScanPageState extends State<ScanPage> {
 
   @override
   Widget build(BuildContext context) {
-    final list = results.where((r) => _name(r).isNotEmpty).toList()
+    final knownIds = known.map((d) => d.remoteId.str).toSet();
+    final list = results.where((r) => _name(r).isNotEmpty && !knownIds.contains(r.device.remoteId.str)).toList()
       ..sort((a, b) {
-        final ja = _name(a).contains(kDeviceName) ? 0 : 1;
-        final jb = _name(b).contains(kDeviceName) ? 0 : 1;
+        final ja = _isJam(a) ? 0 : 1;
+        final jb = _isJam(b) ? 0 : 1;
         return ja != jb ? ja - jb : b.rssi - a.rssi;
       });
+    final primary = Theme.of(context).colorScheme.primary;
     return Scaffold(
-      appBar: AppBar(title: const Text('Cari Jam Matriks')),
       floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: kBlue,
+        foregroundColor: Colors.white,
         onPressed: scanning ? FlutterBluePlus.stopScan : _scan,
-        icon: Icon(scanning ? Icons.stop : Icons.search),
+        icon: Icon(scanning ? Icons.stop : Icons.bluetooth_searching),
         label: Text(scanning ? 'Berhenti' : 'Pindai'),
       ),
       body: Column(children: [
+        Container(
+          width: double.infinity,
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [kBlueLight, kBlueDark],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+          ),
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+              child: Row(children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(18),
+                  child: Image.asset('assets/logo.png', width: 72, height: 72),
+                ),
+                const SizedBox(width: 16),
+                const Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Jam Matriks',
+                        style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 4),
+                    Text('Jam LED • Jadwal Sholat • Alarm',
+                        style: TextStyle(color: Colors.white70, fontSize: 14)),
+                    SizedBox(height: 2),
+                    Text('by $kAuthor', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  ]),
+                ),
+              ]),
+            ),
+          ),
+        ),
         if (scanning) const LinearProgressIndicator(),
         Expanded(
-          child: list.isEmpty
-              ? const Center(
-                  child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text('Belum ada perangkat.\nPastikan jam menyala dan Bluetooth + Lokasi HP aktif.',
-                      textAlign: TextAlign.center),
-                ))
-              : ListView(
-                  children: list.map((r) {
-                    final isJam = _name(r).contains(kDeviceName);
-                    return ListTile(
-                      leading: Icon(isJam ? Icons.grid_on : Icons.bluetooth,
-                          color: isJam ? Theme.of(context).colorScheme.primary : null),
-                      title: Text(_name(r)),
-                      subtitle: Text('${r.device.remoteId}  •  ${r.rssi} dBm'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () async {
-                        await FlutterBluePlus.stopScan();
-                        if (!context.mounted) return;
-                        Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(device: r.device)));
-                      },
-                    );
-                  }).toList(),
+          child: ListView(padding: const EdgeInsets.only(bottom: 88, top: 8), children: [
+            if (known.isNotEmpty) ...[
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: Text('Sudah tersambung / dipasangkan di HP'),
+              ),
+              for (final d in known)
+                Card(
+                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: ListTile(
+                    leading: colorIcon(Icons.watch_later, Colors.green),
+                    title: Text(d.platformName.isEmpty ? kDeviceName : d.platformName,
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text(d.remoteId.str),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _open(d),
+                  ),
                 ),
+              const Divider(),
+            ],
+            if (list.isEmpty && known.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'Belum ada perangkat.\n\n'
+                  '• Pastikan jam menyala.\n'
+                  '• Aktifkan Bluetooth dan Lokasi (GPS) di HP.\n'
+                  '• Kalau jam pernah dipasangkan lewat menu Bluetooth HP, '
+                  'buka Setelan > Bluetooth > JamMatriks > Lupakan/Unpair, lalu pindai lagi.',
+                ),
+              ),
+            for (final r in list)
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: ListTile(
+                  leading: _isJam(r)
+                      ? colorIcon(Icons.watch_later, primary)
+                      : colorIcon(Icons.bluetooth, Colors.grey),
+                  title: Text(_name(r), style: TextStyle(fontWeight: _isJam(r) ? FontWeight.bold : null)),
+                  subtitle: Text('${r.device.remoteId}  •  ${r.rssi} dBm'),
+                  trailing: Icon(Icons.signal_cellular_alt,
+                      color: r.rssi > -70 ? Colors.green : r.rssi > -85 ? Colors.orange : Colors.red),
+                  onTap: () => _open(r.device),
+                ),
+              ),
+            const SizedBox(height: 8),
+            const CreditFooter(),
+          ]),
         ),
       ]),
     );
@@ -480,13 +664,20 @@ class _DevicePageState extends State<DevicePage> {
   }
 
   // ------------------------------------------------------------ UI helper
-  Widget _section(String title, List<Widget> children) => Card(
+  Widget _section(String title, IconData icon, Color color, List<Widget> children) => Card(
         margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(14),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
+            Row(children: [
+              colorIcon(icon, color),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(title,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+              ),
+            ]),
+            const SizedBox(height: 8),
             ...children,
           ]),
         ),
@@ -501,6 +692,17 @@ class _DevicePageState extends State<DevicePage> {
         ),
       );
 
+  /// indeks waktu sholat berikutnya hari ini (-1 jika sudah lewat Isya)
+  int _nextPrayer() {
+    if (todayTimes.length != 7) return -1;
+    final n = DateTime.now();
+    final now = n.hour * 60 + n.minute;
+    for (final i in [1, 3, 4, 5, 6]) {
+      if (todayTimes[i] > now) return i;
+    }
+    return -1;
+  }
+
   String _tzText() {
     final off = DateTime.now().timeZoneOffset.inMinutes;
     final name = off == 420 ? ' (WIB)' : off == 480 ? ' (WITA)' : off == 540 ? ' (WIT)' : '';
@@ -512,7 +714,7 @@ class _DevicePageState extends State<DevicePage> {
 
   // ------------------------------------------------------------ TAB 1: tampilan
   Widget _tabTampilan() => ListView(padding: const EdgeInsets.only(bottom: 16), children: [
-        _section('Status', [
+        _section('Status', Icons.bluetooth_connected, Colors.green, [
           Row(children: [
             Icon(connected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
                 color: connected ? Colors.green : Colors.grey),
@@ -545,7 +747,7 @@ class _DevicePageState extends State<DevicePage> {
             ),
           ]),
         ]),
-        _section('Tampilan', [
+        _section('Tampilan', Icons.palette, Colors.indigo, [
           Text('Kecerahan: ${cfg.br}'),
           Slider(value: cfg.br.clamp(0, 15).toDouble(), min: 0, max: 15, divisions: 15,
               onChanged: (v) => setState(() => cfg.br = v.round())),
@@ -560,7 +762,7 @@ class _DevicePageState extends State<DevicePage> {
           SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Titik dua berkedip'),
               value: cfg.bl, onChanged: (v) => setState(() => cfg.bl = v)),
         ]),
-        _section('Mode malam', [
+        _section('Mode malam', Icons.bedtime, Colors.deepPurple, [
           SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Aktifkan mode malam'),
               value: cfg.ne, onChanged: (v) => setState(() => cfg.ne = v)),
           if (cfg.ne) ...[
@@ -577,7 +779,7 @@ class _DevicePageState extends State<DevicePage> {
                 value: cfg.nco, onChanged: (v) => setState(() => cfg.nco = v)),
           ],
         ]),
-        _section('Pesan cepat', [
+        _section('Pesan cepat', Icons.campaign, Colors.teal, [
           Row(children: [
             Expanded(
               child: TextField(
@@ -589,7 +791,7 @@ class _DevicePageState extends State<DevicePage> {
             IconButton(onPressed: connected ? _sendMsg : null, icon: const Icon(Icons.send)),
           ]),
         ]),
-        _section('Urutan tampilan (playlist)', [
+        _section('Urutan tampilan (playlist)', Icons.queue_music, Colors.orange, [
           const Text('Tekan lama lalu geser untuk mengubah urutan.', style: TextStyle(fontSize: 12)),
           ReorderableListView(
             shrinkWrap: true,
@@ -603,7 +805,8 @@ class _DevicePageState extends State<DevicePage> {
                 ListTile(
                   key: ObjectKey(cfg.sl[i]),
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(slotIcons[cfg.sl[i].t.clamp(0, slotIcons.length - 1)]),
+                  leading: colorIcon(slotIcons[cfg.sl[i].t.clamp(0, slotIcons.length - 1)],
+                      slotColors[cfg.sl[i].t.clamp(0, slotColors.length - 1)]),
                   title: Text(cfg.sl[i].title, maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(cfg.sl[i].subtitle),
                   onTap: () => _editSlot(cfg.sl[i]),
@@ -637,7 +840,7 @@ class _DevicePageState extends State<DevicePage> {
   Widget _tabSholat() {
     final cityIdx = cities.indexWhere((c) => c.name == cfg.city);
     return ListView(padding: const EdgeInsets.only(bottom: 16), children: [
-      _section('Jadwal sholat', [
+      _section('Jadwal sholat', Icons.mosque, Colors.green, [
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Aktifkan jadwal sholat'),
@@ -695,25 +898,33 @@ class _DevicePageState extends State<DevicePage> {
         Text('Zona waktu: ikut HP, ${_tzText()} (dikirim otomatis saat tersambung)',
             style: const TextStyle(fontSize: 12)),
       ]),
-      _section('Jadwal hari ini (dari jam)', [
+      _section('Jadwal hari ini (dari jam)', Icons.schedule, Colors.teal, [
         if (todayTimes.length == 7)
-          Table(
-            columnWidths: const {0: FlexColumnWidth(2), 1: FlexColumnWidth(1)},
-            children: [
-              for (var i = 0; i < 7; i++)
-                TableRow(children: [
-                  Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(prayerNames[i])),
+          for (var i = 0; i < 7; i++)
+            Container(
+              margin: const EdgeInsets.symmetric(vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: i == _nextPrayer() ? prayerColors[i].withOpacity(0.15) : null,
+                borderRadius: BorderRadius.circular(12),
+                border: i == _nextPrayer() ? Border.all(color: prayerColors[i], width: 1.5) : null,
+              ),
+              child: Row(children: [
+                colorIcon(prayerIcons[i], prayerColors[i], size: 18),
+                const SizedBox(width: 12),
+                Expanded(child: Text(prayerNames[i], style: const TextStyle(fontSize: 16))),
+                if (i == _nextPrayer())
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Text(hhmm(todayTimes[i]), style: const TextStyle(fontWeight: FontWeight.bold)),
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Text('berikutnya', style: TextStyle(fontSize: 12, color: prayerColors[i])),
                   ),
-                ]),
-            ],
-          )
+                Text(hhmm(todayTimes[i]), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ]),
+            )
         else
           const Text('Aktifkan jadwal sholat lalu tekan "Kirim & Simpan" untuk melihat jadwal.'),
       ]),
-      _section('Bunyi buzzer', [
+      _section('Bunyi buzzer', Icons.notifications_active, Colors.orange, [
         const Text('Bunyikan buzzer saat masuk waktu:'),
         Wrap(spacing: 6, children: [
           for (var i = 0; i < 7; i++)
@@ -783,7 +994,7 @@ class _DevicePageState extends State<DevicePage> {
 
   // ------------------------------------------------------------ TAB 3: alarm
   Widget _tabAlarm() => ListView(padding: const EdgeInsets.only(bottom: 16), children: [
-        _section('Buzzer', [
+        _section('Buzzer', Icons.volume_up, Colors.pink, [
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Buzzer aktif'),
@@ -804,12 +1015,12 @@ class _DevicePageState extends State<DevicePage> {
             ),
           ]),
         ]),
-        _section('Alarm', [
+        _section('Alarm', Icons.alarm, Colors.red, [
           if (cfg.al.isEmpty) const Text('Belum ada alarm.'),
           for (var i = 0; i < cfg.al.length; i++)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.alarm),
+              leading: colorIcon(Icons.alarm, cfg.al[i].en ? Colors.red : Colors.grey),
               title: Text(hhmm(cfg.al[i].h * 60 + cfg.al[i].m), style: const TextStyle(fontSize: 22)),
               subtitle: Text(cfg.al[i].s.isEmpty ? cfg.al[i].daysText : '${cfg.al[i].s} • ${cfg.al[i].daysText}'),
               onTap: () => _editAlarm(cfg.al[i]),
@@ -833,6 +1044,8 @@ class _DevicePageState extends State<DevicePage> {
             style: TextStyle(fontSize: 12),
           ),
         ]),
+        const SizedBox(height: 8),
+        const CreditFooter(),
       ]);
 
   @override
@@ -842,20 +1055,34 @@ class _DevicePageState extends State<DevicePage> {
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(name),
+          flexibleSpace: gradientBar(),
+          title: Row(children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset('assets/logo.png', width: 32, height: 32),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(name, overflow: TextOverflow.ellipsis)),
+          ]),
           actions: [
             if (!connected && !busy)
               IconButton(onPressed: _connect, icon: const Icon(Icons.refresh), tooltip: 'Hubungkan ulang'),
             if (connected) IconButton(onPressed: _readCfg, icon: const Icon(Icons.download), tooltip: 'Baca dari jam'),
           ],
           bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(52),
+            preferredSize: const Size.fromHeight(76),
             child: Column(children: [
-              const TabBar(tabs: [
-                Tab(text: 'Tampilan'),
-                Tab(text: 'Sholat'),
-                Tab(text: 'Alarm'),
-              ]),
+              const TabBar(
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white70,
+                indicatorColor: Colors.white,
+                indicatorWeight: 3,
+                tabs: [
+                  Tab(icon: Icon(Icons.palette), text: 'Tampilan'),
+                  Tab(icon: Icon(Icons.mosque), text: 'Sholat'),
+                  Tab(icon: Icon(Icons.alarm), text: 'Alarm'),
+                ],
+              ),
               SizedBox(height: 4, child: busy ? const LinearProgressIndicator() : null),
             ]),
           ),
@@ -864,8 +1091,13 @@ class _DevicePageState extends State<DevicePage> {
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: kBlue,
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(52),
+              ),
               onPressed: connected && !busy ? _save : null,
-              icon: const Icon(Icons.save),
+              icon: const Icon(Icons.send_to_mobile),
               label: const Text('Kirim & Simpan ke Jam'),
             ),
           ),

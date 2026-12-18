@@ -2,6 +2,7 @@
 Menambahkan izin Bluetooth, nama aplikasi, dan minSdk ke proyek Android."""
 import pathlib
 import re
+import shutil
 import sys
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
@@ -26,5 +27,10 @@ for name in ("build.gradle", "build.gradle.kts"):
     if gradle.exists():
         g = gradle.read_text().replace("flutter.minSdkVersion", "21")
         gradle.write_text(g)
+
+# Ikon aplikasi (biru-putih) -> timpa ikon bawaan Flutter
+icons = root / "assets/android_res"
+if icons.exists():
+    shutil.copytree(icons, root / "android/app/src/main/res", dirs_exist_ok=True)
 
 print("Android project patched")
