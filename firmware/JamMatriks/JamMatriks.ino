@@ -7,7 +7,7 @@
     - MD_Parola       (majicDesigns)
     - MD_MAX72XX      (majicDesigns)
     - RTClib          (Adafruit)
-    - ArduinoJson     (Benoit Blanchon) versi 7.x
+    - ArduinoJson     (Benoit Blanchon) versi 6 atau 7
   Board ESP32-C3 SuperMini : "ESP32C3 Dev Module", USB CDC On Boot: Enabled
   Board ESP32 DevKit       : "ESP32 Dev Module"
   Keduanya -> Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)"
@@ -26,12 +26,13 @@
 #include <BLE2902.h>
 #include "config.h"
 #include "fonts.h"
+#include "prayer.h"
 
 // Kompatibel dengan ArduinoJson versi 6 maupun 7
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   #define JDOC(name) JsonDocument name
 #else
-  #define JDOC(name) DynamicJsonDocument name(6144)
+  #define JDOC(name) DynamicJsonDocument name(8192)
 #endif
 
 #define COLS (MAX_DEVICES * 8)
@@ -46,7 +47,16 @@ bool timeValid = false;                    // false = waktu belum pernah diset (
 uint32_t softEpoch = 0, softEpochMs = 0;   // jam internal ESP32 (dipakai bila RTC tidak ada)
 
 // ---------------------------------------------------------------- konfigurasi
-enum SlotType : uint8_t { S_CLOCK = 0, S_DATE = 1, S_TEXT = 2, S_ANIM = 3 };
+enum SlotType : uint8_t { S_CLOCK = 0, S_DATE = 1, S_TEXT = 2, S_ANIM = 3, S_PRAYLIST = 4, S_PRAYNEXT = 5 };
+#define N_SLOT_TYPES 6
+
+struct Alarm {
+  bool en;
+  uint8_t h, m;
+  uint8_t days;      // bit0 = Minggu ... bit6 = Sabtu. 0 = sekali saja
+  uint16_t dur;      // lama bunyi (detik)
+  char label[41];
+};
 
 struct Slot {
   uint8_t type;      // SlotType
@@ -68,6 +78,20 @@ struct Config {
   bool nightClockOnly;   // malam: tampilkan jam saja
   uint8_t nSlots;
   Slot slots[MAX_SLOTS];
+
+  bool bzEn;             // buzzer aktif
+  // ---- jadwal sholat
+  bool prEn;
+  float lat, lon;
+  int16_t tz;            // zona waktu dalam menit (WIB 420, WITA 480, WIT 540)
+  char city[32];
+  uint8_t pbz;           // bit per waktu (0 imsak,1 subuh,2 terbit,3 dzuhur,4 ashar,5 maghrib,6 isya) -> bunyi
+  uint8_t prem;          // pengingat X menit sebelum (0 = mati)
+  uint16_t pdur;         // lama bunyi saat masuk waktu (detik)
+  int8_t padj[prayer::COUNT];  // koreksi manual (menit)
+  // ---- alarm
+  uint8_t nAlarms;
+  Alarm alarms[MAX_ALARMS];
 } cfg;
 
 const textEffect_t EFFECTS[] = {
@@ -107,6 +131,15 @@ void setDefaults() {
   setSlot(cfg.slots[1], S_DATE, 1, 0, 40, 0, "");
   setSlot(cfg.slots[2], S_TEXT, 1, 0, 40, 0, "Selamat datang!");
   setSlot(cfg.slots[3], S_ANIM, 8, 0, 60, 2, "");
+
+  cfg.bzEn = true;
+  cfg.prEn = false;
+  cfg.lat = -6.2088f; cfg.lon = 106.8456f; cfg.tz = 420;
+  strlcpy(cfg.city, "Jakarta", sizeof(cfg.city));
+  cfg.pbz = (1 << prayer::SUBUH) | (1 << prayer::DZUHUR) | (1 << prayer::ASHAR) |
+            (1 << prayer::MAGHRIB) | (1 << prayer::ISYA);
+  cfg.prem = 0; cfg.pdur = 60;
+  cfg.nAlarms = 0;
 }
 
 int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -128,7 +161,7 @@ void cfgFromJson(JsonVariantConst j) {
     for (JsonObjectConst o : sl) {
       if (cfg.nSlots >= MAX_SLOTS) break;
       Slot &s = cfg.slots[cfg.nSlots++];
-      s.type  = clampi(o["t"] | 0, 0, 3);
+      s.type  = clampi(o["t"] | 0, 0, N_SLOT_TYPES - 1);
       s.dur   = clampi(o["d"] | 10, 1, 3600);
       s.eff   = clampi(o["e"] | 0, 0, N_EFFECTS - 1);
       s.speed = clampi(o["sp"] | 40, 5, 1000);
@@ -136,6 +169,34 @@ void cfgFromJson(JsonVariantConst j) {
       s.en    = o["en"] | true;
       strlcpy(s.text, o["s"] | "", MAX_TEXT + 1);
       sanitize(s.text);
+    }
+  }
+
+  cfg.bzEn = j["bz"] | cfg.bzEn;
+  cfg.prEn = j["pen"] | cfg.prEn;
+  cfg.lat  = j["lat"] | cfg.lat;
+  cfg.lon  = j["lon"] | cfg.lon;
+  cfg.tz   = clampi(j["tz"] | (int)cfg.tz, -720, 840);
+  if (!j["city"].isNull()) { strlcpy(cfg.city, j["city"] | "", sizeof(cfg.city)); sanitize(cfg.city); }
+  cfg.pbz  = clampi(j["pbz"] | (int)cfg.pbz, 0, 127);
+  cfg.prem = clampi(j["prem"] | (int)cfg.prem, 0, 60);
+  cfg.pdur = clampi(j["pdur"] | (int)cfg.pdur, 3, 600);
+  JsonArrayConst pa = j["padj"];
+  if (!pa.isNull()) for (int i = 0; i < prayer::COUNT; i++) cfg.padj[i] = clampi(pa[i] | 0, -30, 30);
+
+  JsonArrayConst al = j["al"];
+  if (!al.isNull()) {
+    cfg.nAlarms = 0;
+    for (JsonObjectConst o : al) {
+      if (cfg.nAlarms >= MAX_ALARMS) break;
+      Alarm &a = cfg.alarms[cfg.nAlarms++];
+      a.en   = o["en"] | true;
+      a.h    = clampi(o["h"] | 6, 0, 23);
+      a.m    = clampi(o["m"] | 0, 0, 59);
+      a.days = clampi(o["dy"] | 0, 0, 127);
+      a.dur  = clampi(o["d"] | 60, 3, 600);
+      strlcpy(a.label, o["s"] | "", sizeof(a.label));
+      sanitize(a.label);
     }
   }
 }
@@ -151,20 +212,36 @@ void cfgToJson(JsonDocument &d) {
     o["t"] = s.type; o["d"] = s.dur; o["e"] = s.eff; o["sp"] = s.speed;
     o["a"] = s.anim; o["en"] = s.en; o["s"] = s.text;
   }
+  d["bz"] = cfg.bzEn; d["pen"] = cfg.prEn; d["lat"] = cfg.lat; d["lon"] = cfg.lon;
+  d["tz"] = cfg.tz; d["city"] = cfg.city; d["pbz"] = cfg.pbz; d["prem"] = cfg.prem;
+  d["pdur"] = cfg.pdur;
+  JsonArray pa = d.createNestedArray("padj");
+  for (int i = 0; i < prayer::COUNT; i++) pa.add(cfg.padj[i]);
+  JsonArray al = d.createNestedArray("al");
+  for (int i = 0; i < cfg.nAlarms; i++) {
+    Alarm &a = cfg.alarms[i];
+    JsonObject o = al.createNestedObject();
+    o["en"] = a.en; o["h"] = a.h; o["m"] = a.m; o["dy"] = a.days; o["d"] = a.dur; o["s"] = a.label;
+  }
 }
 
 void saveCfg() {
   JDOC(d); cfgToJson(d);
   String out; serializeJson(d, out);
-  prefs.putString("cfg", out);
+  prefs.putBytes("cfg2", out.c_str(), out.length());
 }
 
 void loadCfg() {
   setDefaults();
-  String s = prefs.getString("cfg", "");
-  if (s.length()) {
+  size_t n = prefs.getBytesLength("cfg2");
+  if (n > 0 && n < 16000) {
+    char *buf = (char *)malloc(n + 1);
+    if (!buf) return;
+    prefs.getBytes("cfg2", buf, n);
+    buf[n] = 0;
     JDOC(d);
-    if (!deserializeJson(d, s)) cfgFromJson(d.as<JsonVariantConst>());
+    if (!deserializeJson(d, (const char *)buf)) cfgFromJson(d.as<JsonVariantConst>());
+    free(buf);
   }
 }
 
@@ -412,6 +489,54 @@ void startParola(const char *txt, uint8_t effIdx, uint16_t speed) {
   P.displayText((char *)txt, PA_CENTER, speed, scroll ? 0 : 2000, e, e);
 }
 
+// ---------------------------------------------------------------- jadwal sholat
+const char *PR_NAME[prayer::COUNT] = {"Imsak", "Subuh", "Terbit", "Dzuhur", "Ashar", "Maghrib", "Isya"};
+int ptimes[prayer::COUNT];
+long pDayKey = -1;
+
+void invalidatePrayer() { pDayKey = -1; }
+
+void updatePrayer(const DateTime &n) {
+  long key = n.year() * 400L + n.month() * 32L + n.day();
+  if (key == pDayKey) return;
+  pDayKey = key;
+  int adj[prayer::COUNT];
+  for (int i = 0; i < prayer::COUNT; i++) adj[i] = cfg.padj[i];
+  prayer::compute(n.year(), n.month(), n.day(), cfg.lat, cfg.lon, cfg.tz, 2, adj, ptimes);
+}
+
+const char *prName(int i, const DateTime &n) {
+  if (i == prayer::DZUHUR && n.dayOfTheWeek() == 5) return "Jumat";
+  return PR_NAME[i];
+}
+
+const int FARDHU[] = {prayer::SUBUH, prayer::DZUHUR, prayer::ASHAR, prayer::MAGHRIB, prayer::ISYA};
+
+void buildPrayerList(char *out, size_t len) {
+  if (!cfg.prEn || !timeValid) { strlcpy(out, "Jadwal sholat belum diaktifkan", len); return; }
+  DateTime n = nowTime(); updatePrayer(n);
+  snprintf(out, len, "%s:  Imsak %02d:%02d  Subuh %02d:%02d  %s %02d:%02d  Ashar %02d:%02d  Maghrib %02d:%02d  Isya %02d:%02d",
+           cfg.city,
+           ptimes[0] / 60, ptimes[0] % 60, ptimes[1] / 60, ptimes[1] % 60,
+           prName(prayer::DZUHUR, n), ptimes[3] / 60, ptimes[3] % 60,
+           ptimes[4] / 60, ptimes[4] % 60, ptimes[5] / 60, ptimes[5] % 60, ptimes[6] / 60, ptimes[6] % 60);
+}
+
+void buildPrayerNext(char *out, size_t len) {
+  if (!cfg.prEn || !timeValid) { strlcpy(out, "Jadwal sholat belum diaktifkan", len); return; }
+  DateTime n = nowTime(); updatePrayer(n);
+  int nowMin = n.hour() * 60 + n.minute();
+  int idx = -1;
+  for (int k = 0; k < 5; k++) if (ptimes[FARDHU[k]] > nowMin) { idx = FARDHU[k]; break; }
+  int target, diff;
+  if (idx < 0) { idx = prayer::SUBUH; target = ptimes[idx]; diff = target + 1440 - nowMin; }
+  else { target = ptimes[idx]; diff = target - nowMin; }
+  if (diff >= 60)
+    snprintf(out, len, "%s %02d:%02d - %d jam %d menit lagi", prName(idx, n), target / 60, target % 60, diff / 60, diff % 60);
+  else
+    snprintf(out, len, "%s %02d:%02d - %d menit lagi", prName(idx, n), target / 60, target % 60, diff);
+}
+
 void startSlot(Slot *s) {
   cur = s; slotStart = millis(); reps = 0; lastFrame = 0;
   mx->clear();
@@ -434,6 +559,14 @@ void startSlot(Slot *s) {
       startParola(textBuf, s->eff, s->speed);
       break;
     case S_ANIM: animInit(s->anim); break;
+    case S_PRAYLIST:
+      buildPrayerList(textBuf, sizeof(textBuf));
+      startParola(textBuf, s->eff, s->speed);
+      break;
+    case S_PRAYNEXT:
+      buildPrayerNext(textBuf, sizeof(textBuf));
+      startParola(textBuf, s->eff, s->speed);
+      break;
   }
 }
 
@@ -454,7 +587,131 @@ void showMessage(const char *msg) {
   startParola(textBuf, 0, 35);
 }
 
+// ---------------------------------------------------------------- buzzer
+// Pola bunyi: durasi (ms) bergantian NYALA, MATI, NYALA, MATI, ...
+const uint16_t PAT_PRAYER[] = {700, 300, 700, 300, 700, 1800};
+const uint16_t PAT_ALARM[]  = {100, 100, 100, 100, 100, 100, 100, 700};
+const uint16_t PAT_REMIND[] = {150, 150, 150, 150};
+#define PAT(x) x, (uint8_t)(sizeof(x) / sizeof(x[0]))
+
+const uint16_t *bzSeq = nullptr;
+uint8_t bzLen = 0, bzIdx = 0;
+bool bzRepeat = false;
+uint32_t bzT = 0;
+
+void buzzerOut(bool on) {
+#if BUZZER_PASSIVE
+  if (on) tone(PIN_BUZZER, BUZZER_FREQ); else noTone(PIN_BUZZER);
+#else
+  digitalWrite(PIN_BUZZER, on ? BUZZER_ON_LEVEL : !BUZZER_ON_LEVEL);
+#endif
+}
+
+void buzzStart(const uint16_t *seq, uint8_t len, bool repeat) {
+  bzSeq = seq; bzLen = len; bzIdx = 0; bzRepeat = repeat; bzT = millis();
+  buzzerOut(true);
+}
+
+void buzzStop() { bzSeq = nullptr; buzzerOut(false); }
+
+void buzzLoop() {
+  if (!bzSeq || millis() - bzT < bzSeq[bzIdx]) return;
+  bzT = millis();
+  if (++bzIdx >= bzLen) {
+    if (!bzRepeat) { buzzStop(); return; }
+    bzIdx = 0;
+  }
+  buzzerOut(bzIdx % 2 == 0);
+}
+
+// ---------------------------------------------------------------- alert (sholat / alarm)
+bool alertActive = false;
+uint32_t alertStart = 0, alertDur = 0;
+char alertText[96];
+
+void startAlert(const char *txt, uint16_t durSec, const uint16_t *seq, uint8_t len, bool repeat, bool force) {
+  strlcpy(alertText, txt, sizeof(alertText));
+  sanitize(alertText);
+  alertActive = true; msgActive = false;
+  alertStart = millis(); alertDur = durSec * 1000UL;
+  P.setIntensity(cfg.bright); lastIntensity = -1;   // terang walau mode malam
+  mx->clear();
+  startParola(alertText, 0, 30);
+  if (cfg.bzEn || force) buzzStart(seq, len, repeat);
+}
+
+void stopAlert() {
+  if (!alertActive) return;
+  alertActive = false;
+  buzzStop();
+  applyBrightness();
+  if (cur) startSlot(cur); else nextSlot();
+}
+
+int lastMinuteKey = -1;
+
+void checkEvents() {
+  if (!timeValid) return;
+  DateTime n = nowTime();
+  int nowMin = n.hour() * 60 + n.minute();
+  int key = n.day() * 1440 + nowMin;
+  if (key == lastMinuteKey) return;
+  lastMinuteKey = key;
+  char buf[64];
+
+  // --- alarm
+  for (int i = 0; i < cfg.nAlarms; i++) {
+    Alarm &a = cfg.alarms[i];
+    if (!a.en || a.h * 60 + a.m != nowMin) continue;
+    if (a.days && !(a.days & (1 << n.dayOfTheWeek()))) continue;
+    snprintf(buf, sizeof(buf), "%02d:%02d  %s", a.h, a.m, a.label[0] ? a.label : "ALARM");
+    startAlert(buf, a.dur, PAT(PAT_ALARM), true, false);
+    if (a.days == 0) { a.en = false; saveCfg(); }   // alarm sekali saja
+    return;
+  }
+
+  // --- waktu sholat
+  if (!cfg.prEn) return;
+  updatePrayer(n);
+  for (int i = 0; i < prayer::COUNT; i++) {
+    if (!(cfg.pbz & (1 << i))) continue;
+    if (ptimes[i] == nowMin) {
+      if (i == prayer::IMSAK)       strlcpy(buf, "Waktu Imsak", sizeof(buf));
+      else if (i == prayer::TERBIT) strlcpy(buf, "Matahari terbit", sizeof(buf));
+      else snprintf(buf, sizeof(buf), "Waktu sholat %s  %02d:%02d", prName(i, n), nowMin / 60, nowMin % 60);
+      startAlert(buf, cfg.pdur, PAT(PAT_PRAYER), true, false);
+      return;
+    }
+    if (cfg.prem && i != prayer::IMSAK && i != prayer::TERBIT && ptimes[i] - cfg.prem == nowMin) {
+      snprintf(buf, sizeof(buf), "%d menit lagi %s", cfg.prem, prName(i, n));
+      startAlert(buf, 12, PAT(PAT_REMIND), false, false);
+      return;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- tombol
+uint32_t btnT = 0;
+bool btnPrev = false;
+
+void buttonLoop() {
+#if PIN_BUTTON >= 0
+  bool pressed = digitalRead(PIN_BUTTON) == LOW;
+  if (pressed && !btnPrev && millis() - btnT > 300) {
+    btnT = millis();
+    if (alertActive) stopAlert();
+    else if (cfg.prEn) { buildPrayerList(textBuf, sizeof(textBuf)); showMessage(textBuf); }
+  }
+  btnPrev = pressed;
+#endif
+}
+
 void runPlayer() {
+  if (alertActive) {
+    if (P.displayAnimate()) P.displayReset();
+    if (millis() - alertStart >= alertDur) stopAlert();
+    return;
+  }
   if (msgActive) {
     if (P.displayAnimate()) {
       msgActive = false;
@@ -471,6 +728,8 @@ void runPlayer() {
       break;
     case S_DATE:
     case S_TEXT:
+    case S_PRAYLIST:
+    case S_PRAYNEXT:
       if (P.displayAnimate()) {
         if (++reps >= (cur->dur < 1 ? 1 : cur->dur)) nextSlot();
         else P.displayReset();
@@ -494,7 +753,12 @@ QueueHandle_t lineQ;
 String rxAcc;
 
 class ServerCB : public BLEServerCallbacks {
-  void onConnect(BLEServer *s) override { bleConnected = true; }
+  void onConnect(BLEServer *s) override {
+    bleConnected = true;
+    // tetap memancarkan sinyal walau sudah tersambung (misal HP terlanjur
+    // menyambung lewat menu Bluetooth), supaya aplikasi tetap bisa menemukan jam
+    BLEDevice::startAdvertising();
+  }
   void onDisconnect(BLEServer *s) override {
     bleConnected = false;
     BLEDevice::startAdvertising();
@@ -511,7 +775,7 @@ class RxCB : public BLECharacteristicCallbacks {
       char *p = strdup(line.c_str());
       if (p && xQueueSend(lineQ, &p, 0) != pdTRUE) free(p);
     }
-    if (rxAcc.length() > 4096) rxAcc = "";
+    if (rxAcc.length() > 8192) rxAcc = "";
   }
 };
 
@@ -550,23 +814,41 @@ void handleLine(const char *line) {
     snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
              n.year(), n.month(), n.day(), n.hour(), n.minute(), n.second());
     r["now"] = timeValid ? buf : "belum diatur"; r["rtc"] = rtcOk; r["tv"] = timeValid;
+    r["board"] = BOARD_NAME;
+    if (cfg.prEn && timeValid) {
+      updatePrayer(n);
+      JsonArray pt = r.createNestedArray("pt");
+      for (int i = 0; i < prayer::COUNT; i++) pt.add(ptimes[i]);
+    }
     sendJson(r);
   } else if (cmd == "set") {
     cfgFromJson(d.as<JsonVariantConst>());
     saveCfg();
+    invalidatePrayer();
     applyBrightness();
     curIdx = -1; msgActive = false; nextSlot();
     sendOk("set");
   } else if (cmd == "time") {
     setTime(DateTime(d["y"] | 2026, d["mo"] | 1, d["d"] | 1, d["h"] | 0, d["mi"] | 0, d["s"] | 0));
+    if (!d["tz"].isNull()) {                 // zona waktu HP (menit)
+      int tz = clampi(d["tz"] | 420, -720, 840);
+      if (tz != cfg.tz) { cfg.tz = tz; saveCfg(); }
+    }
+    invalidatePrayer();
     applyBrightness();
     sendOk("time");
   } else if (cmd == "msg") {
     showMessage(d["s"] | "");
     sendOk("msg");
+  } else if (cmd == "stop") {
+    stopAlert(); buzzStop();
+    sendOk("stop");
+  } else if (cmd == "buzz") {
+    startAlert("Tes buzzer", 3, PAT(PAT_ALARM), true, true);
+    sendOk("buzz");
   } else if (cmd == "show") {
     int i = d["i"] | 0;
-    if (i >= 0 && i < cfg.nSlots) { msgActive = false; curIdx = i; startSlot(&cfg.slots[i]); }
+    if (i >= 0 && i < cfg.nSlots) { stopAlert(); msgActive = false; curIdx = i; startSlot(&cfg.slots[i]); }
     sendOk("show");
   } else {
     JDOC(e); e["ok"] = false; e["err"] = "cmd"; sendJson(e);
@@ -596,6 +878,13 @@ void setupBle() {
 void setup() {
   Serial.begin(115200);
   randomSeed(esp_random());
+#if !BUZZER_PASSIVE
+  pinMode(PIN_BUZZER, OUTPUT);
+#endif
+  buzzerOut(false);
+#if PIN_BUTTON >= 0
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+#endif
 
   P.begin();
   mx = P.getGraphicObject();
@@ -633,13 +922,16 @@ void loop() {
 
   if (millis() - lastCheck > 1000) {
     lastCheck = millis();
-    applyBrightness();
+    if (!alertActive) applyBrightness();
     // masuk/keluar mode malam "jam saja"
     bool nightClock = isNight() && cfg.nightClockOnly;
     if (nightClock != lastNightClock) {
       lastNightClock = nightClock;
-      if (!msgActive) nextSlot();
+      if (!msgActive && !alertActive) nextSlot();
     }
+    checkEvents();
   }
+  buzzLoop();
+  buttonLoop();
   runPlayer();
 }

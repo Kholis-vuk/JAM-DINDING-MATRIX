@@ -11,6 +11,8 @@
   #define PIN_CS    7    // MAX7219 CS
   #define PIN_SDA   8    // DS1307 SDA
   #define PIN_SCL   9    // DS1307 SCL
+  #define PIN_BUZZER 3   // Buzzer (+)
+  #define PIN_BUTTON 10  // Tombol ke GND (opsional): matikan alarm / lihat jadwal
 
 #elif defined(CONFIG_IDF_TARGET_ESP32)
   // ---------------- ESP32 DevKit (klasik) ----------------
@@ -20,6 +22,8 @@
   #define PIN_CS    5    // MAX7219 CS   (pin SS standar)
   #define PIN_SDA   21   // DS1307 SDA   (I2C standar)
   #define PIN_SCL   22   // DS1307 SCL   (I2C standar)
+  #define PIN_BUZZER 25  // Buzzer (+)
+  #define PIN_BUTTON 0   // Tombol BOOT bawaan board: matikan alarm / lihat jadwal
 
 #else
   #error "Board belum didukung. Pilih ESP32 Dev Module atau ESP32C3 Dev Module, atau tambahkan pin di config.h"
@@ -35,9 +39,17 @@
 #define MIRROR_X 0
 #define MIRROR_Y 0
 
+// ---- Buzzer ----
+// 0 = buzzer AKTIF (modul buzzer biasa, bunyi bila diberi tegangan)
+// 1 = buzzer PASIF (perlu sinyal nada)
+#define BUZZER_PASSIVE 0
+#define BUZZER_FREQ    2700   // frekuensi nada untuk buzzer pasif (Hz)
+#define BUZZER_ON_LEVEL HIGH  // ganti LOW jika modul buzzer "low level trigger"
+
 // ---- Bluetooth (BLE, dipakai di kedua board agar aplikasi sama) ----
 #define BLE_NAME  "JamMatriks"
 
 // ---- Batasan ----
 #define MAX_SLOTS 10   // jumlah maksimal item playlist
 #define MAX_TEXT  120  // panjang maksimal teks berjalan
+#define MAX_ALARMS 6   // jumlah alarm
