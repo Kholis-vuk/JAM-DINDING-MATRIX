@@ -1,11 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import 'emoji_list.dart';
+export 'emoji_list.dart';
+
 // UUID Nordic UART Service (sama dengan firmware)
 final Guid kSvc = Guid('6e400001-b5a3-f393-e0a9-e50e24dcca9e');
 final Guid kRx = Guid('6e400002-b5a3-f393-e0a9-e50e24dcca9e');
 final Guid kTx = Guid('6e400003-b5a3-f393-e0a9-e50e24dcca9e');
 const String kDeviceName = 'JamMatriks';
+final Guid kOta = Guid('6e400004-b5a3-f393-e0a9-e50e24dcca9e'); // data update firmware
+
+/// Repo GitHub tempat file firmware dirilis (GitHub Releases)
+const String kRepo = 'Kholis-vuk/JAM-DINDING-MATRIX';
 
 const slotTypes = ['Jam', 'Tanggal', 'Teks berjalan', 'Animasi', 'Jadwal sholat', 'Hitung mundur sholat'];
 const slotIcons = [
@@ -62,7 +69,31 @@ const cities = [
 int toInt(dynamic v, int def) => v is num ? v.toInt() : def;
 double toDouble(dynamic v, double def) => v is num ? v.toDouble() : def;
 bool toBool(dynamic v, bool def) => v is bool ? v : (v is num ? v != 0 : def);
-String asciiOnly(String s) => String.fromCharCodes(s.runes.where((c) => c >= 32 && c < 127));
+/// Daftar emoji LED ada di emoji_list.dart (dibuat otomatis oleh tools/emoji_src.py)
+
+/// Ubah emoji HP menjadi kode ":nama:" yang dimengerti jam
+String emojiToCode(String s) {
+  for (final e in ledEmojis) {
+    final code = ':${e[0]}:';
+    s = s.replaceAll(e[1] as String, code);
+    for (final alt in e[2] as List<String>) {
+      s = s.replaceAll(alt, code);
+    }
+  }
+  return s;
+}
+
+/// Kebalikannya, untuk ditampilkan di aplikasi
+String codeToEmoji(String s) {
+  for (final e in ledEmojis) {
+    s = s.replaceAll(':${e[0]}:', e[1] as String);
+  }
+  return s;
+}
+
+/// Teks yang aman untuk jam: emoji -> kode, sisanya hanya huruf/angka biasa
+String asciiOnly(String s) =>
+    String.fromCharCodes(emojiToCode(s).runes.where((c) => c >= 32 && c < 127));
 String hhmm(int minutes) =>
     '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
 
@@ -89,7 +120,7 @@ class Slot {
   bool get isTextLike => t == 1 || t == 2 || t == 4 || t == 5;
 
   String get title {
-    if (t == 2) return s.isEmpty ? '(teks kosong)' : s;
+    if (t == 2) return s.isEmpty ? '(teks kosong)' : codeToEmoji(s);
     if (t == 3) return 'Animasi: ${anims[a.clamp(0, anims.length - 1)]}';
     return slotTypes[t.clamp(0, slotTypes.length - 1)];
   }

@@ -4,7 +4,9 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:crypto/crypto.dart' show md5;
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 
 import 'models.dart';
@@ -94,6 +96,65 @@ class CreditFooter extends StatelessWidget {
           ]),
         ]),
       ),
+    );
+  }
+}
+
+/// Deretan tombol emoji LED; ketuk untuk menyisipkan ke kolom teks
+class EmojiBar extends StatelessWidget {
+  final TextEditingController ctl;
+  final VoidCallback? onChanged;
+  const EmojiBar({super.key, required this.ctl, this.onChanged});
+
+  void _insert(String t) {
+    final sel = ctl.selection;
+    final text = ctl.text;
+    final start = sel.isValid ? sel.start : text.length;
+    final end = sel.isValid ? sel.end : text.length;
+    ctl.value = TextEditingValue(
+      text: text.replaceRange(start, end, t),
+      selection: TextSelection.collapsed(offset: start + t.length),
+    );
+    onChanged?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = Theme.of(context).colorScheme.surfaceContainerHighest;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    // width: maxFinite agar aman dipakai di dalam AlertDialog
+    return SizedBox(
+      width: double.maxFinite,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(Icons.swipe, size: 16, color: muted),
+          const SizedBox(width: 6),
+          Text('Geser ke kiri/kanan • ${ledEmojis.length} emoji', style: TextStyle(fontSize: 12, color: muted)),
+        ]),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 96,
+          child: GridView.count(
+            scrollDirection: Axis.horizontal,
+            crossAxisCount: 2,
+            mainAxisSpacing: 6,
+            crossAxisSpacing: 6,
+            children: [
+              for (final e in ledEmojis)
+                Material(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _insert(e[1] as String),
+                    child: Center(child: Text(e[1] as String, style: const TextStyle(fontSize: 22))),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+      ]),
     );
   }
 }
@@ -320,7 +381,12 @@ class DevicePage extends StatefulWidget {
 }
 
 class _DevicePageState extends State<DevicePage> {
-  BluetoothCharacteristic? rx, tx;
+  BluetoothCharacteristic? rx, tx, otaChar;
+  String fw = '';
+  bool otaSupported = false;
+  String? latestTag, assetUrl;
+  double? otaProgress;
+  String otaStatus = '';
   StreamSubscription? _notifySub, _connSub;
   bool connected = false, busy = false;
   String status = 'Menghubungkan...';
@@ -362,6 +428,16 @@ class _DevicePageState extends State<DevicePage> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
   }
 
+  /// Potong teks ke panjang maksimal jam tanpa memotong kode emoji ":nama:"
+  String _fit(String s, int maxLen) {
+    if (s.length <= maxLen) return s;
+    var cut = s.substring(0, maxLen);
+    final open = ':'.allMatches(cut).length;
+    if (open.isOdd) cut = cut.substring(0, cut.lastIndexOf(':'));
+    _snack('Teks terlalu panjang untuk jam, dipotong menjadi $maxLen karakter');
+    return cut;
+  }
+
   // ------------------------------------------------------------ koneksi BLE
   Future<void> _connect() async {
     setState(() {
@@ -385,11 +461,13 @@ class _DevicePageState extends State<DevicePage> {
       final services = await widget.device.discoverServices();
       rx = null;
       tx = null;
+      otaChar = null;
       for (final s in services) {
         if (s.uuid != kSvc) continue;
         for (final c in s.characteristics) {
           if (c.uuid == kRx) rx = c;
           if (c.uuid == kTx) tx = c;
+          if (c.uuid == kOta) otaChar = c;
         }
       }
       if (rx == null || tx == null) throw 'Layanan jam tidak ditemukan. Apakah ini perangkat Jam Matriks?';
@@ -466,6 +544,8 @@ class _DevicePageState extends State<DevicePage> {
         deviceTime = (r['now'] ?? '-').toString();
         rtcOk = toBool(r['rtc'], true);
         board = (r['board'] ?? '').toString();
+        fw = (r['fw'] ?? '').toString();
+        otaSupported = toBool(r['ota'], false) && otaChar != null;
         todayTimes = r['pt'] is List ? (r['pt'] as List).map((e) => toInt(e, 0)).toList() : <int>[];
         _syncCoordFields();
       });
@@ -484,16 +564,121 @@ class _DevicePageState extends State<DevicePage> {
   }
 
   Future<void> _sendMsg() async {
-    final t = asciiOnly(msgCtl.text).trim();
+    final t = _fit(asciiOnly(msgCtl.text).trim(), maxText);
     if (t.isEmpty) return;
     final r = await _send({'cmd': 'msg', 's': t});
     if (r?['ok'] == true) _snack('Pesan dikirim');
   }
 
+  // ------------------------------------------------------------ update firmware (OTA)
+  String _assetName() => board.contains('C3') ? 'JamMatriks-esp32c3.bin' : 'JamMatriks-esp32dev.bin';
+
+  Future<void> _checkUpdate() async {
+    setState(() {
+      otaStatus = 'Mengecek GitHub...';
+      latestTag = null;
+      assetUrl = null;
+    });
+    try {
+      final res = await http.get(Uri.parse('https://api.github.com/repos/$kRepo/releases/latest'),
+          headers: {'Accept': 'application/vnd.github+json'}).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 404) {
+        setState(() => otaStatus = 'Belum ada rilis di GitHub. Buat tag (mis. v1.0) dulu.');
+        return;
+      }
+      if (res.statusCode != 200) throw 'HTTP ${res.statusCode}';
+      final j = jsonDecode(res.body);
+      final tag = (j['tag_name'] ?? '').toString();
+      final want = _assetName();
+      String? url;
+      for (final a in (j['assets'] as List? ?? const [])) {
+        if (a is Map && a['name'] == want) url = (a['browser_download_url'] ?? '').toString();
+      }
+      setState(() {
+        if (url == null || url!.isEmpty) {
+          otaStatus = 'Rilis $tag belum punya file $want';
+          return;
+        }
+        latestTag = tag;
+        assetUrl = url;
+        otaStatus = tag == fw ? 'Firmware sudah versi terbaru ($tag)' : 'Tersedia firmware $tag';
+      });
+    } catch (e) {
+      setState(() => otaStatus = 'Gagal cek update: $e');
+    }
+  }
+
+  Future<void> _doUpdate() async {
+    if (otaChar == null || assetUrl == null) return;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Update firmware?'),
+        content: Text('Firmware $latestTag akan dikirim ke jam lewat Bluetooth (±1–3 menit). '
+            'Jangan tutup aplikasi dan jauhkan HP maksimal 1–2 meter dari jam.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Update')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    setState(() {
+      busy = true;
+      otaProgress = 0;
+      otaStatus = 'Mengunduh firmware...';
+    });
+    try {
+      final res = await http.get(Uri.parse(assetUrl!)).timeout(const Duration(seconds: 90));
+      if (res.statusCode != 200) throw 'unduh gagal (HTTP ${res.statusCode})';
+      final bin = res.bodyBytes;
+      if (bin.length < 100000 || bin[0] != 0xE9) throw 'file firmware tidak valid';
+      setState(() => otaStatus = 'Mengirim ke jam (${(bin.length / 1024).round()} KB)...');
+      final r = await _send({'cmd': 'ota_begin', 'size': bin.length, 'md5': md5.convert(bin).toString()});
+      if (r?['ok'] != true) throw 'jam menolak: ${r?['err'] ?? 'tidak ada jawaban'}';
+      try {
+        await widget.device.requestConnectionPriority(connectionPriorityRequest: ConnectionPriority.high);
+      } catch (_) {}
+      final chunk = max(20, min(widget.device.mtuNow - 3, 509));
+      final sw = Stopwatch()..start();
+      for (var i = 0; i < bin.length; i += chunk) {
+        if (!connected) throw 'koneksi terputus';
+        await otaChar!.write(bin.sublist(i, min(i + chunk, bin.length)), withoutResponse: false);
+        if (sw.elapsedMilliseconds > 250) {
+          sw.reset();
+          if (mounted) setState(() => otaProgress = min(1.0, (i + chunk) / bin.length));
+        }
+      }
+      setState(() {
+        otaProgress = 1;
+        otaStatus = 'Memeriksa firmware...';
+      });
+      final e = await _send({'cmd': 'ota_end'});
+      if (e?['ok'] != true) throw 'pemeriksaan gagal: ${e?['err'] ?? 'tidak ada jawaban'}';
+      setState(() => otaStatus = 'Berhasil! Jam restart, menyambung ulang...');
+      await Future.delayed(const Duration(seconds: 7));
+      if (mounted) {
+        setState(() => otaProgress = null);
+        await _connect();
+        if (mounted) setState(() => otaStatus = 'Selesai. Firmware sekarang: $fw');
+      }
+    } catch (e) {
+      if (connected) await _send({'cmd': 'ota_abort'});
+      if (mounted) setState(() => otaStatus = 'Update gagal: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          otaProgress = null;
+        });
+      }
+    }
+  }
+
   // ------------------------------------------------------------ editor playlist
   Future<void> _editSlot(Slot? original) async {
     final s = original?.copy() ?? Slot(t: 2, d: 1, s: 'Halo!');
-    final textCtl = TextEditingController(text: s.s);
+    final textCtl = TextEditingController(text: codeToEmoji(s.s));
     final res = await showDialog<Slot>(
       context: context,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
@@ -516,13 +701,17 @@ class _DevicePageState extends State<DevicePage> {
                   if (s.t == 3 && s.sp < 20) s.sp = 60;
                 }),
               ),
-              if (s.t == 2)
+              if (s.t == 2) ...[
+                const SizedBox(height: 10),
+                EmojiBar(ctl: textCtl),
                 TextField(
                   controller: textCtl,
                   maxLength: maxText,
                   decoration: const InputDecoration(
-                      labelText: 'Teks', helperText: 'Huruf/angka biasa saja (tanpa emoji)'),
+                      labelText: 'Teks',
+                      helperText: 'Emoji di atas tampil sebagai gambar LED; emoji lain dibuang'),
                 ),
+              ],
               if (s.t == 4 || s.t == 5)
                 const Padding(
                   padding: EdgeInsets.only(top: 8),
@@ -565,7 +754,7 @@ class _DevicePageState extends State<DevicePage> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
             FilledButton(
               onPressed: () {
-                s.s = asciiOnly(textCtl.text);
+                s.s = _fit(asciiOnly(textCtl.text), maxText);
                 Navigator.pop(ctx, s);
               },
               child: const Text('OK'),
@@ -588,7 +777,7 @@ class _DevicePageState extends State<DevicePage> {
   // ------------------------------------------------------------ editor alarm
   Future<void> _editAlarm(Alarm? original) async {
     final a = original?.copy() ?? Alarm(h: TimeOfDay.now().hour, m: TimeOfDay.now().minute, dy: 127);
-    final labelCtl = TextEditingController(text: a.s);
+    final labelCtl = TextEditingController(text: codeToEmoji(a.s));
     final res = await showDialog<Alarm>(
       context: context,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
@@ -617,6 +806,7 @@ class _DevicePageState extends State<DevicePage> {
                   child: Text(hhmm(a.h * 60 + a.m), style: const TextStyle(fontSize: 44)),
                 ),
               ),
+              EmojiBar(ctl: labelCtl),
               TextField(
                 controller: labelCtl,
                 maxLength: 40,
@@ -642,7 +832,7 @@ class _DevicePageState extends State<DevicePage> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
             FilledButton(
               onPressed: () {
-                a.s = asciiOnly(labelCtl.text);
+                a.s = _fit(asciiOnly(labelCtl.text), 40);
                 a.en = true;
                 Navigator.pop(ctx, a);
               },
@@ -747,6 +937,36 @@ class _DevicePageState extends State<DevicePage> {
             ),
           ]),
         ]),
+        _section('Update firmware', Icons.system_update, Colors.cyan, [
+          Text('Firmware di jam: ${fw.isEmpty ? '-' : fw}'),
+          if (connected && !otaSupported)
+            const Text(
+                'Firmware di jam belum mendukung update lewat HP. Upload sekali lewat USB '
+                '(Partition Scheme "Minimal SPIFFS"), setelah itu bisa update dari sini.',
+                style: TextStyle(color: Colors.orange)),
+          if (otaStatus.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(otaStatus)),
+          if (otaProgress != null) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: otaProgress, minHeight: 8, borderRadius: BorderRadius.circular(4)),
+            Text('${(otaProgress! * 100).round()}%', style: const TextStyle(fontWeight: FontWeight.bold)),
+          ],
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton.icon(
+              onPressed: connected && !busy ? _checkUpdate : null,
+              icon: const Icon(Icons.cloud_download),
+              label: const Text('Cek update'),
+            ),
+            if (latestTag != null && assetUrl != null)
+              FilledButton.icon(
+                onPressed: connected && !busy && otaSupported ? _doUpdate : null,
+                icon: const Icon(Icons.system_update),
+                label: Text('Update ke $latestTag'),
+              ),
+          ]),
+          const SizedBox(height: 4),
+          const Text('Sumber: GitHub Releases $kRepo', style: TextStyle(fontSize: 12)),
+        ]),
         _section('Tampilan', Icons.palette, Colors.indigo, [
           Text('Kecerahan: ${cfg.br}'),
           Slider(value: cfg.br.clamp(0, 15).toDouble(), min: 0, max: 15, divisions: 15,
@@ -780,6 +1000,7 @@ class _DevicePageState extends State<DevicePage> {
           ],
         ]),
         _section('Pesan cepat', Icons.campaign, Colors.teal, [
+          EmojiBar(ctl: msgCtl),
           Row(children: [
             Expanded(
               child: TextField(
@@ -1022,7 +1243,7 @@ class _DevicePageState extends State<DevicePage> {
               contentPadding: EdgeInsets.zero,
               leading: colorIcon(Icons.alarm, cfg.al[i].en ? Colors.red : Colors.grey),
               title: Text(hhmm(cfg.al[i].h * 60 + cfg.al[i].m), style: const TextStyle(fontSize: 22)),
-              subtitle: Text(cfg.al[i].s.isEmpty ? cfg.al[i].daysText : '${cfg.al[i].s} • ${cfg.al[i].daysText}'),
+              subtitle: Text(cfg.al[i].s.isEmpty ? cfg.al[i].daysText : '${codeToEmoji(cfg.al[i].s)} • ${cfg.al[i].daysText}'),
               onTap: () => _editAlarm(cfg.al[i]),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 Switch(value: cfg.al[i].en, onChanged: (v) => setState(() => cfg.al[i].en = v)),

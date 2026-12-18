@@ -16,6 +16,7 @@ perms = """
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+    <uses-permission android:name="android.permission.INTERNET" />
 """
 if "BLUETOOTH_SCAN" not in text:
     text = text.replace("<application", perms + "    <application", 1)
